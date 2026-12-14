@@ -72,11 +72,13 @@ I'm a passionate full-stack developer, currently pursuing my college degree in c
 <h2 align="left"> Repo Galaxy</h2>
 
 <p align="center">
+  <a href="https://arghya-dev-007.github.io/arghya-dev-007/galaxy/" title="Explore the interactive galaxy">
   <img
     src="./assets/repo-galaxy.gif"
     alt="Animated GitHub Repository Galaxy — @arghya-dev-007"
     width="100%"
   />
+  </a>
 </p>
 
 <h1 align="left">GitHub Stats</h1>
