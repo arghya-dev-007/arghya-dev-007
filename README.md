@@ -1,9 +1,9 @@
-<h2 align="left"></h2>
+<h2 align="left">My Animated Developer Workspace</h2>
 
 <p align="center">
   <img
-    src="./assets/pixel-workspace.gif"
-    alt="Animated Retro Pixel Art Developer Workspace"
+    src="./assets/pixel-workspace-animated.gif"
+    alt="Animated 16-bit Pixel Art Developer Workspace"
     width="100%"
   />
 </p>
