@@ -1,8 +1,10 @@
-﻿"""Render the original 1024x576 workspace using Pillow and NumPy."""
+"""Render the original 1024x576 workspace using Pillow, NumPy and SciPy."""
 from pathlib import Path
 import math
 
+from math import cos, sin, tau, pi
 import numpy as np
+from scipy.ndimage import binary_closing, binary_dilation, distance_transform_edt
 from PIL import Image, ImageDraw
 
 assets = Path(__file__).resolve().parents[1] / "assets"
@@ -41,30 +43,205 @@ cool = (spot(611, 284, 175, 144) * .38
         + desk * (spot(596, 446, 137, 27) + spot(759, 457, 94, 34)) * (.43 + reflectivity)
         + spot(795, 355, 70, 105) * reflectivity * .48
         + spot(711, 391, 42, 42) * .24)
-amber = (lit * warm)[..., None] * np.array([21, 13, 4], np.float32)
-azure = (lit * cool)[..., None] * np.array([2, 9, 18], np.float32)
+amber = (lit * warm)[..., None] * np.array([46, 28, 8], np.float32)
+azure = (lit * cool)[..., None] * np.array([3, 13, 26], np.float32)
+
+# Keep rain behind the blinds, plant, figurine and chair.
+glass = region((34, 92), (361, 123), (361, 282), (308, 285),
+               (308, 324), (255, 325), (255, 340), (174, 342),
+               (174, 294), (121, 294), (121, 227), (34, 220))
+rng = np.random.default_rng(127)
+drops = [(rng.integers(34, 405), rng.random(), rng.integers(2, 5),
+          rng.integers(6, 17), rng.integers(50, 116)) for _ in range(105)]
+
+
+def rain(t):
+    # Each streak makes a whole number of passes, wrapping outside the glass.
+    layer = Image.new("L", source.size)
+    draw = ImageDraw.Draw(layer)
+    for left, phase, cycles, length, strength in drops:
+        progress = (phase + cycles * t / math.tau) % 1
+        top = int(65 + 295 * progress)
+        column = int(left - 47 * progress)
+        draw.line((column, top, column - 2, top + length), fill=int(strength))
+        draw.line((column, top, column - 1, top + length // 2), fill=int(strength // 3))
+    return (glass * np.asarray(layer))[..., None] * np.array([.36, .76, 1], np.float32)
+
+
+
+# Cut original sprites once. Only the few pixels exposed at a moving
+# silhouette use the nearest unobscured background colour.
+class Sprite:
+    def __init__(self, vertices, pivot, margin=8, isolate=None):
+        mask = region(*vertices).astype(bool)
+        if isolate is not None:
+            # Join small colour gaps inside a leaf and keep its dark outline.
+            mask &= binary_dilation(binary_closing(isolate, iterations=2), iterations=1)
+        rows, cols = np.where(mask)
+        self.left = max(0, cols.min() - margin)
+        self.top = max(0, rows.min() - margin)
+        self.box = np.s_[self.top:rows.max()+margin, self.left:cols.max()+margin]
+        self.mask = mask[self.box]
+        self.pivot = (pivot[0] - self.left, pivot[1] - self.top)
+        self.sprite = source.crop((self.left, self.top,
+                                   self.left + self.mask.shape[1],
+                                   self.top + self.mask.shape[0])).convert("RGBA")
+        self.sprite.putalpha(Image.fromarray(self.mask.astype(np.uint8) * 255))
+        self.background = tuple(distance_transform_edt(
+            self.mask, return_distances=False, return_indices=True))
+
+    def move(self, rgb, angle=0, dx=0, dy=0):
+        patch = rgb[self.box]
+        transformed = np.asarray(self.sprite.rotate(
+            angle, center=self.pivot, translate=(dx, dy), resample=Image.Resampling.NEAREST))
+        visible = transformed[..., 3] > 0
+        uncovered = self.mask & ~visible
+        patch[uncovered] = patch[self.background][uncovered]
+        patch[visible] = transformed[visible, :3]
+
+
+head = Sprite([(355,248),(362,241),(368,227),(359,219),(371,220),(389,206),
+               (394,206),(399,193),(410,189),(429,191),(446,202),(471,213),
+               (494,231),(482,232),(495,245),(485,243),(484,269),(473,287),
+               (462,301),(455,312),(434,303),(427,306),(411,299),(367,288)],
+              (425,298))
+figure = Sprite([(126,324),(130,308),(132,295),(143,301),(164,301),
+                 (174,294),(180,313),(181,330),(170,339),(139,340),(127,333)],
+                (154,340))
+ear = Sprite([(127,482),(135,462),(153,476),(147,487)], (137,481))
+vine = Sprite([(851,75),(923,78),(920,153),(904,193),(873,180),(851,128)],
+              (886,78), isolate=(green > red * .92) & (green > blue * .75))
+leaves = Sprite([(2,311),(12,286),(43,277),(6,266),(28,252),(28,226),
+                 (62,240),(88,231),(117,247),(83,267),(115,273),(126,300),
+                 (112,297),(116,320),(74,319),(18,320)], (59,321), isolate=(green > red * 1.25) &
+                (blue < 1.7 * green) & (green > 10))
+button = Sprite([(690,433),(697,424),(707,419),(717,419),(711,425),(703,431)],
+                (696,434))
+
+# A breathing cycle lifts only the curled flank, anchored at the bedding.
+chest_y, chest_x = np.mgrid[452:519, 37:132]
+chest_lift = np.clip(1 - ((chest_x - 87) / 47)**2, 0, 1)
+chest_lift *= np.clip((519 - chest_y) / 45, 0, 1) * np.clip((chest_y - 452) / 10, 0, 1)
+
+
+def characters(rgb, t):
+    beat = .5 - .5 * cos(6*t)
+    head.move(rgb, -2.6 * beat, dy=round(3 * beat))
+    figure.move(rgb, 4.5*sin(2*t), dx=round(sin(2*t)))
+    lift = np.rint(chest_lift * (2 - 2*cos(2*t))).astype(int)
+    rgb[452:519, 37:132] = base[chest_y + lift, chest_x]
+    ear.move(rgb, 15 * max(0, cos(t - 4.3))**88)
+    vine.move(rgb, 1.7*sin(t) + .55*sin(3*t))
+    leaves.move(rgb, 1.8*sin(t + 1.4) + .5*sin(2*t))
+    if any(abs(t - click) < .085 for click in (1.1, 1.45, 4.6)):
+        button.move(rgb, dy=2)
+        rgb[427:430, 710:717] += (30, 118, 139)
+
+
+# Retain the original editor tabs, file tree, borders and status bars.
+panes = [(542, 224, 655, 327), (662, 223, 724, 270), (662, 295, 724, 332)]
+fan_y, fan_x = np.mgrid[-26:27, -16:17]
+radius = np.hypot(fan_x / 14, fan_y / 24)
+azimuth = np.arctan2(fan_y / 24, fan_x / 14)
+key_light = (keyboard + mouse)[390:444, 535:744] * reflectivity[390:444, 535:744]
+
+
+def electronics(rgb, t):
+    for left, top, right, bottom in panes:
+        panel = rgb[top:bottom, left:right]
+        panel[:] = np.roll(panel, -round((bottom-top) * t / tau), axis=0)
+    if sin(6*t) > 0:
+        rgb[322:324, 571:578] = (98, 239, 255)
+    for cx, cy, phase, gain in [(770, 309, 0, .56), (809, 311, 1.4, 1)]:
+        # Seven swept impeller blades viewed obliquely through the glass.
+        sweep = azimuth - radius*.85 - 2*t + phase
+        blades = np.clip(.34 + .66*np.cos(7*sweep), 0, 1)
+        rotor = blades * (radius > .28) * (radius < .9)
+        ring = np.exp(-((radius - .98)/.09)**2)
+        light = gain * (.78 + .22*sin(3*t + phase)) * (rotor + .68 * ring)
+        light[:, cx + fan_x[0] > 816] = 0
+        rgb[cy-26:cy+27, cx-16:cx+17] += light[..., None] * (7, 115, 149)
+    if round(t * 72 / tau) in {4, 5, 8, 24, 25, 43, 47, 48, 62}:
+        rgb[268:270, 844:848] = (122, 240, 255)
+    wave = (.5 + .5*np.cos(np.arange(209)*.057 - 3*t))**2
+    rgb[390:444, 535:744] += (key_light * wave)[..., None] * (56, 156, 99)
+
+
+# Pixel coordinates of existing city windows, and stars confined to the sky.
+windows = [(83,183),(95,191),(106,207),(152,215),(164,215),(191,201),
+           (191,227),(210,280),(221,281),(266,217),(274,217),(291,251),
+           (302,252),(268,274),(306,275),(313,169),(336,169),(115,268)]
+stars = [(598,49),(617,78),(642,37),(654,70),(706,75),(713,42),(629,61),(602,90)]
+dust = [(rng.random(), rng.random(), rng.random()) for _ in range(26)]
+splashes = [(rng.integers(180, 254), rng.random()) for _ in range(9)]
+neon = spot(233,209,48,72)
+symbol = region((455,139),(518,138),(517,164),(455,166)) * np.clip(green/69, 0, 1)
+
+
+def city(rgb, t):
+    dip = max(0, cos(2*t - .8))**44 + .45*max(0, cos(2*t - 1.27))**120
+    rgb += (neon * (.25 + .12*sin(3*t) - .40*dip))[..., None] * (99, 28, 109)
+    rgb[170:251, 220:247] *= 1 - .18*dip
+    for i, (left, top) in enumerate(windows):
+        level = np.clip(5*sin((1 + i%3)*t + i*2.4) - 2.8, 0, 1)
+        rgb[top:top+5, left:left+3] += level * np.array([55, 101, 109])
+    rgb += (symbol * (.5 - .5*cos(2*t)))[..., None] * (9, 117, 140)
+    for i, (cx, cy) in enumerate(stars):
+        intensity = max(0, sin((2 + i%3)*t + 2.2*i))**4
+        rgb[cy-1:cy+2, cx] += intensity * np.array([75, 110, 158])
+        rgb[cy, cx-1:cx+2] += intensity * np.array([75, 110, 158])
+    for cx, phase in splashes:
+        age = (phase + 3*t/tau) % 1
+        if age < .18:
+            for side in (-1, 1):
+                col = cx + side*round(age * 24)
+                row = 346 - round(4*sin(pi*age/.18))
+                rgb[row:row+2, col:col+2] += (1-age/.18)*np.array([69, 145, 185])
+
+
+def atmosphere(rgb, t):
+    for u, v, phase in dust:
+        age = (v + t/tau) % 1
+        row = round(361 - age*140)
+        col = round(808 + (u-.5)*(121-60*age) + 5*sin(t + tau*phase))
+        rgb[row:row+2, col:col+2] += sin(pi*age)**2 * np.array([137, 96, 36])
+
+    # Steam starts at the rim and trails off towards the lamp.
+    for strand in range(2):
+        for h in range(117):
+            a = h / 117
+            curl = sin(11*a - 2*t + strand*2.9)
+            col = round(698 + 12*strand + 56*a*a + (3+8*a)*curl)
+            glow = (1-a)**1.6 * (.47 + .35*sin(15*a - 3*t + strand*3))
+            rgb[363-h, col:col+2] += glow * np.array([115, 114, 122])
 
 
 def frame(t):
-    # Whole harmonics close the loop without duplicating the first frame.
-    flicker = .27 + .31 * math.sin(2*t) + .15 * math.sin(5*t + .4) + .07 * math.sin(9*t)
-    glow = .29 + .51 * math.sin(t - .8) + .15 * math.sin(3*t + .1)
-    rgb = np.clip(base + amber * flicker + azure * glow, 0, 255)
-    return Image.fromarray(rgb.astype(np.uint8))
+    t %= tau
+    flicker = .21 + .32*sin(3*t) + .11*sin(5*t + .4) + .05*sin(9*t)
+    glow = .25 + .48*sin(2*t - .8) + .1*sin(3*t + .1)
+    rgb = base + amber*flicker + azure*glow
+    city(rgb, t)
+    rgb += rain(t)
+    characters(rgb, t)
+    electronics(rgb, t)
+    atmosphere(rgb, t)
+    return Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
 
 
-# Use one palette across all frames to avoid shimmer on stationary pixels.
-samples = Image.new("RGB", (1024, 576 + 4 * 340))
-samples.paste(source)
-for i in range(4):
-    samples.paste(frame(i * math.pi / 2).crop((490, 150, 930, 490)), (0, 576 + i*340))
-    samples.paste(frame((i+.5) * math.pi / 2).crop((490, 150, 930, 490)), (440, 576 + i*340))
-# Give rare highlights (neon, foliage, skin) enough weight in the palette.
-pixels = np.asarray(samples).reshape(-1, 3)
-_, index = np.unique(pixels // 8, axis=0, return_index=True)
-swatches = np.concatenate([pixels[::60], pixels[index], pixels[index]])
-palette = Image.fromarray(swatches[None, :, :]).quantize(colors=255, kmeans=2)
-frames = [frame((i + 55) * math.tau / 60).quantize(palette=palette, dither=Image.Dither.NONE)
-          for i in range(60)]
-frames[0].save(assets / "pixel-workspace.gif", save_all=True, append_images=frames[1:],
-               duration=100, loop=0, disposal=1, optimize=True)
+def render():
+    # A global palette prevents colour shimmer on the stationary background.
+    samples = np.concatenate([np.asarray(frame(i*tau/6))[::3, ::3].reshape(-1, 3)
+                              for i in range(6)])
+    _, index = np.unique(samples // 8, axis=0, return_index=True)
+    swatches = np.concatenate([samples[::12], samples[index], samples[index]])
+    palette = Image.fromarray(swatches[None, :, :]).quantize(colors=255, kmeans=2)
+    frames = [frame(i*tau/72).quantize(palette=palette, dither=Image.Dither.NONE)
+              for i in range(72)]
+    # GIF timing is in centiseconds. Three frames every 250 ms averages 12 fps.
+    frames[0].save(assets / "pixel-workspace.gif", save_all=True, append_images=frames[1:],
+                   duration=[80, 90, 80]*24, loop=0, disposal=1, optimize=True)
+
+
+if __name__ == "__main__":
+    render()
