@@ -1,4 +1,4 @@
-<h2 align="left">My Animated Developer Workspace</h2>
+<h2 align="left">My Workspace</h2>
 
 <p align="center">
   <img
